@@ -43,7 +43,7 @@ protoc --go_out=. --go-grpc_out=. proto/razpravljalnica.proto
 
 
 mkdir bin
-go build -o bin\control.exe control\main.go
+go build -o bin\control.exe control\main.go control\gui.go
 go build -o bin\node.exe server\main.go server\node.go server\storage.go
 go build -o bin\client.exe client\main.go client\tui_client.go
 ```

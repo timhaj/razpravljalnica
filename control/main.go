@@ -17,7 +17,8 @@ import (
 )
 
 var (
-	port = flag.String("port", "50050", "Control plane port")
+	port   = flag.String("port", "50050", "Control plane port")
+	useGUI = flag.Bool("gui", true, "Use GUI interface (default: true, use -gui=false for headless)")
 )
 
 type ControlPlaneServer struct {
@@ -29,6 +30,8 @@ type ControlPlaneServer struct {
 	lastHeartbeat  map[string]time.Time
 	
 	heartbeatTimeout time.Duration
+	
+	gui            *ControlGUI
 }
 
 type NodeState struct {
@@ -45,6 +48,19 @@ func NewControlPlaneServer() *ControlPlaneServer {
 		chain:            make([]*pb.NodeInfo, 0),
 		lastHeartbeat:    make(map[string]time.Time),
 		heartbeatTimeout: 10 * time.Second,
+	}
+}
+
+func (c *ControlPlaneServer) SetGUI(gui *ControlGUI) {
+	c.gui = gui
+}
+
+func (c *ControlPlaneServer) logEvent(format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	if c.gui != nil {
+		c.gui.logEvent(msg)
+	} else {
+		log.Print(msg)
 	}
 }
 
@@ -67,7 +83,7 @@ func (c *ControlPlaneServer) RegisterNode(ctx context.Context, req *pb.RegisterN
 	}
 	c.lastHeartbeat[req.NodeId] = now
 	
-	log.Printf("Node registered: %s at %s", req.NodeId, req.Address)
+	c.logEvent("[green]✓[white] Node registered: [cyan]%s[white] at [gray]%s[white]", req.NodeId, req.Address)
 	
 	c.chain = append(c.chain, info)
 	
@@ -105,7 +121,7 @@ func (c *ControlPlaneServer) RemoveNode(ctx context.Context, req *pb.RemoveNodeR
 	}
 	c.chain = newChain
 	
-	log.Printf("Node removed: %s", req.NodeId)
+	c.logEvent("[yellow]⚠[white] Node removed: [cyan]%s[white]", req.NodeId)
 	
 	go c.reconfigureChain()
 	
@@ -135,7 +151,7 @@ func (c *ControlPlaneServer) reconfigureChain() {
 		return
 	}
 	
-	log.Printf("Reconfiguring chain with %d nodes", len(c.chain))
+	c.logEvent("[blue]⚙[white]  Reconfiguring chain with [yellow]%d[white] nodes", len(c.chain))
 	
 	for i, node := range c.chain {
 		var pred, succ *pb.NodeInfo
@@ -151,7 +167,7 @@ func (c *ControlPlaneServer) reconfigureChain() {
 		isTail := i == len(c.chain)-1
 		
 		if i > 0 && c.shouldSync(node.NodeId) {
-			log.Printf("Syncing node %s from predecessor %s", node.NodeId, pred.NodeId)
+			c.logEvent("[cyan]⇄[white] Syncing [cyan]%s[white] from [cyan]%s[white]", node.NodeId, pred.NodeId)
 			go c.syncNodeData(pred.Address, node.Address, node.NodeId)
 		}
 		
@@ -171,7 +187,7 @@ func (c *ControlPlaneServer) shouldSync(nodeID string) bool {
 func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 	conn, err := grpc.Dial(fromAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		log.Printf("Failed to connect to source node %s for sync: %v", fromAddr, err)
+		c.logEvent("[red]✗[white] Failed to connect to source node [gray]%s[white] for sync: %v", fromAddr, err)
 		return
 	}
 	defer conn.Close()
@@ -182,16 +198,16 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 	
 	snapshot, err := client.SyncData(ctx, &emptypb.Empty{})
 	if err != nil {
-		log.Printf("Failed to get snapshot from %s: %v", fromAddr, err)
+		c.logEvent("[red]✗[white] Failed to get snapshot from [gray]%s[white]: %v", fromAddr, err)
 		return
 	}
 	
-	log.Printf("Got snapshot: %d users, %d topics, %d messages from %s", 
+	c.logEvent("[cyan]ℹ[white] Snapshot: [yellow]%d[white] users, [yellow]%d[white] topics, [yellow]%d[white] messages from [gray]%s[white]", 
 		len(snapshot.Users), len(snapshot.Topics), len(snapshot.Messages), fromAddr)
 	
 	targetConn, err := grpc.Dial(toAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		log.Printf("Failed to connect to target node %s for sync: %v", toAddr, err)
+		c.logEvent("[red]✗[white] Failed to connect to target node [gray]%s[white] for sync: %v", toAddr, err)
 		return
 	}
 	defer targetConn.Close()
@@ -214,7 +230,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 		cancel()
 		
 		if err != nil {
-			log.Printf("Failed to replicate user %s: %v", user.Name, err)
+			c.logEvent("[red]✗[white] Failed to replicate user [cyan]%s[white]: %v", user.Name, err)
 		}
 		seqNum++
 	}
@@ -233,7 +249,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 		cancel()
 		
 		if err != nil {
-			log.Printf("Failed to replicate topic %s: %v", topic.Name, err)
+			c.logEvent("[red]✗[white] Failed to replicate topic [cyan]%s[white]: %v", topic.Name, err)
 		}
 		seqNum++
 	}
@@ -256,7 +272,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 		cancel()
 		
 		if err != nil {
-			log.Printf("Failed to replicate message: %v", err)
+			c.logEvent("[red]✗[white] Failed to replicate message: %v", err)
 		}
 		seqNum++
 	}
@@ -279,7 +295,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 		cancel()
 		
 		if err != nil {
-			log.Printf("Failed to replicate like: %v", err)
+			c.logEvent("[red]✗[white] Failed to replicate like: %v", err)
 		}
 		seqNum++
 	}
@@ -287,7 +303,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 	c.mu.Lock()
 	if node, exists := c.nodes[nodeID]; exists {
 		node.synced = true
-		log.Printf("Successfully synced node %s with %d operations", nodeID, seqNum-1)
+		c.logEvent("[green]✓[white] Successfully synced node [cyan]%s[white] with [yellow]%d[white] operations", nodeID, seqNum-1)
 	}
 	c.mu.Unlock()
 }
@@ -295,7 +311,7 @@ func (c *ControlPlaneServer) syncNodeData(fromAddr, toAddr, nodeID string) {
 func (c *ControlPlaneServer) updateNodeChain(addr string, pred, succ *pb.NodeInfo, isHead, isTail bool) {
 	conn, err := grpc.Dial(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		log.Printf("Failed to update node chain: %v", err)
+		c.logEvent("[red]✗[white] Failed to update node chain: %v", err)
 		return
 	}
 	defer conn.Close()
@@ -312,9 +328,7 @@ func (c *ControlPlaneServer) updateNodeChain(addr string, pred, succ *pb.NodeInf
 	})
 	
 	if err != nil {
-		log.Printf("Failed to update chain for %s: %v", addr, err)
-	} else {
-		log.Printf("Updated chain for %s (head=%v, tail=%v)", addr, isHead, isTail)
+		c.logEvent("[red]✗[white] Failed to update chain for [gray]%s[white]: %v", addr, err)
 	}
 }
 
@@ -336,7 +350,7 @@ func (c *ControlPlaneServer) checkNodeHealth() {
 	
 	for nodeID, lastSeen := range c.lastHeartbeat {
 		if now.Sub(lastSeen) > c.heartbeatTimeout {
-			log.Printf("Node %s failed (no heartbeat for %v)", nodeID, now.Sub(lastSeen))
+			c.logEvent("[red]✗[white] Node [cyan]%s[white] failed (no heartbeat for [yellow]%v[white])", nodeID, now.Sub(lastSeen))
 			failedNodes = append(failedNodes, nodeID)
 		}
 	}
@@ -364,19 +378,51 @@ func main() {
 	
 	server := NewControlPlaneServer()
 	
-	lis, err := net.Listen("tcp", fmt.Sprintf(":%s", *port))
-	if err != nil {
-		log.Fatalf("Failed to listen: %v", err)
-	}
-	
-	grpcServer := grpc.NewServer()
-	pb.RegisterControlPlaneServer(grpcServer, server)
-	
-	go server.startHealthCheck()
-	
-	log.Printf("Control plane starting on port %s", *port)
-	
-	if err := grpcServer.Serve(lis); err != nil {
-		log.Fatalf("Failed to serve: %v", err)
+	if *useGUI {
+		log.SetOutput(nil)
+
+		gui := NewControlGUI(server)
+		server.SetGUI(gui)
+
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+
+			lis, err := net.Listen("tcp", fmt.Sprintf(":%s", *port))
+			if err != nil {
+				panic(err)
+			}
+
+			grpcServer := grpc.NewServer()
+			pb.RegisterControlPlaneServer(grpcServer, server)
+
+			go server.startHealthCheck()
+
+			gui.Start()
+			server.logEvent("[green]✓[white] Control plane started on port [cyan]%s[white]", *port)
+
+			if err := grpcServer.Serve(lis); err != nil {
+				panic(err)
+			}
+		}()
+
+		if err := gui.Run(); err != nil {
+			log.Fatalf("Failed to start GUI: %v", err)
+		}
+	} else {
+		lis, err := net.Listen("tcp", fmt.Sprintf(":%s", *port))
+		if err != nil {
+			log.Fatalf("Failed to listen: %v", err)
+		}
+		
+		grpcServer := grpc.NewServer()
+		pb.RegisterControlPlaneServer(grpcServer, server)
+		
+		go server.startHealthCheck()
+		
+		log.Printf("Control plane starting on port %s (headless mode)", *port)
+		
+		if err := grpcServer.Serve(lis); err != nil {
+			log.Fatalf("Failed to serve: %v", err)
+		}
 	}
 }
